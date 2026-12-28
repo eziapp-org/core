@@ -25,14 +25,14 @@ typedef std::vector<DialogButton> DialogButtons;
 
 enum class PermissionResult
 {
-    AlwaysAllow,
+    AlwaysAllow = 101,
     AllowOnce,
     Deny
 };
 
 enum class BeforeCloseResult
 {
-    Close,
+    Close = 101,
     Extra,
     Cancel
 };

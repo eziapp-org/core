@@ -5,7 +5,9 @@
 #endif
 #include "application.hpp"
 #include "fstream"
+#include "policy.hpp"
 #include "utils.hpp"
+#include <filesystem>
 #include <vector>
 #include <zstd.h>
 
@@ -24,7 +26,7 @@ Resource::Resource()
     {
         configPath = "node_modules/.eziapp/ezi.config.json";
     }
-    std::ifstream file(configPath);
+    std::ifstream file{std::filesystem::path(utf8ToUtf16(configPath))};
     if (file.is_open())
     {
         file >> config;
@@ -49,6 +51,8 @@ Resource::Resource()
     void *pData = LockResource(hData);
     DWORD size = SizeofResource(NULL, hRes);
 
+    if (!pData || size < 4)
+        throw std::runtime_error("Invalid asset bundle");
     assetsBinarys = std::span<const uint8_t>(static_cast<const uint8_t *>(pData), size);
 
 #define MANIFESTSIZEFLAG 4
@@ -58,7 +62,7 @@ Resource::Resource()
     uint32_t manifestSize = 0;
     std::memcpy(&manifestSize, manifestSizePos.data(), sizeof(manifestSize));
 
-    if (manifestSize == 0 || manifestSize > assetsBinarys.size())
+    if (manifestSize == 0 || manifestSize > assetsBinarys.size() - MANIFESTSIZEFLAG)
         throw std::runtime_error("Invalid asset manifest size");
 
     std::span<const uint8_t> manifestData = assetsBinarys.subspan(size - manifestSize - MANIFESTSIZEFLAG, manifestSize);
@@ -82,7 +86,10 @@ Resource::Resource()
     auto manifestJson = Json::parse(manifestJsonStr);
     for (auto &[key, value] : manifestJson.items())
     {
-        assetsMetas[key] = {value["offset"].get<size_t>(), value["size"].get<size_t>()};
+        AssetMeta meta{value.at("offset").get<size_t>(), value.at("size").get<size_t>()};
+        if (!FitsResource(size - manifestSize - MANIFESTSIZEFLAG, meta.offset, meta.size))
+            throw std::runtime_error("Invalid asset bounds");
+        assetsMetas[key] = meta;
     }
 
     auto configData = GetAssetData("ezi.config.manifest");
@@ -130,7 +137,7 @@ Json &Resource::GetConfig()
     return config;
 }
 
-Gdiplus::Image *Resource::GetImage(const String &uri)
+Gdiplus::Image *Resource::GetImage(const String &uri, wil::com_ptr<IStream> &stream)
 {
 #if BUILDTYPE(DEBUG)
     return Gdiplus::Image::FromFile(utf8ToUtf16("public/" + uri).c_str());
@@ -139,15 +146,12 @@ Gdiplus::Image *Resource::GetImage(const String &uri)
     auto data = GetAssetData(origin + uri);
     if (data.size() == 0)
         return nullptr;
-    IStream *pStream = SHCreateMemStream(data.data(), static_cast<UINT>(data.size()));
-    if (!pStream)
+    stream.attach(SHCreateMemStream(data.data(), static_cast<UINT>(data.size())));
+    if (!stream)
     {
         return nullptr;
     }
-    Gdiplus::Image *image = Gdiplus::Image::FromStream(pStream);
-    pStream->Release();
-
-    return image;
+    return Gdiplus::Image::FromStream(stream.get());
 #endif
 }
 } // namespace ezi

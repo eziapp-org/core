@@ -25,7 +25,7 @@ Object getWindowList(Object args)
     WindowList &windows = Application::GetInstance().GetWindowList();
     for (size_t i = 0; i < windows.size(); i++)
     {
-        Window *window = windows[i];
+        auto &window = windows[i];
         result.push_back({
             {"id", std::to_string(reinterpret_cast<uintptr_t>(window->GetWinId()))},
             {"title", window->GetTitle()},
@@ -37,7 +37,7 @@ Object getWindowList(Object args)
 Object createWindow(Object args)
 {
     Object result;
-    auto &window = Application::GetInstance().CrtWindowByOption(args["options"]);
+    auto &window = Application::GetInstance().CrtWindowByOption(args.value("options", Object::object()));
 
     result["id"] = std::to_string(reinterpret_cast<uintptr_t>(window.GetWinId()));
     result["title"] = window.GetTitle();
@@ -48,7 +48,7 @@ Object createWindow(Object args)
 Object getCurrentWindow(Object args)
 {
     Object result;
-    auto window = Private::GetWindowById(args["senderWinId"]);
+    auto &window = Private::GetWindowById(args["senderWinId"]);
     result["id"] = std::to_string(reinterpret_cast<uintptr_t>(window.GetWinId()));
     result["title"] = window.GetTitle();
     return result;
@@ -356,16 +356,16 @@ Object setBeforeCloseMessage(Object args)
     if (!args.contains("callbackName") || !args.contains("options"))
     {
         window.SetOnCloseCallback(nullptr);
-        return "unkonwn arguments";
+        return "success";
     }
-    String callbackName = args["callbackName"];
+    String callbackName = "__beforeCloseCallback_" + args["winId"].get<String>();
     Object options = args["options"];
     String content = options["content"];
     String extraButton = options["extraButton"];
 
-    auto &feedbackWindow = Private::GetWindowById(args["senderWinId"]);
+    auto feedback = Private::GetWindowById(args["senderWinId"]).weak_from_this();
 
-    window.SetOnCloseCallback([callbackName, content, extraButton, &window, &feedbackWindow]() {
+    window.SetOnCloseCallback([callbackName, content, extraButton, &window, feedback]() {
         auto dialog = Dialog(window.GetWinId(), window.GetTitle());
         BeforeCloseArgs args{content, extraButton};
         auto result = dialog.BeforeCloseRequest(args);
@@ -390,7 +390,8 @@ Object setBeforeCloseMessage(Object args)
                     "window."+callbackName+"('"+resultStr+"');";
         // clang-format on
 
-        feedbackWindow.ExecuteScript(script);
+        if (auto target = feedback.lock())
+            target->ExecuteScript(script);
 
         if (result == BeforeCloseResult::Close)
         {

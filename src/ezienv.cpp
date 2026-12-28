@@ -1,113 +1,64 @@
 #include "ezienv.hpp"
-#include "platform.hpp"
-#include "resource.hpp"
-#include "window.hpp"
-#include <fstream>
-
-#if OS(WINDOWS)
-#include <shlobj.h>
-#include <windows.h>
-#endif
 #include "dialog.hpp"
-#include "print.hpp"
+#include "policy.hpp"
+#include "resource.hpp"
+#include <fstream>
+#include <shlobj.h>
+#include <wil/resource.h>
 
 namespace ezi
 {
+namespace fs = std::filesystem;
+namespace
+{
+fs::path LocalRoot()
+{
+    wil::unique_cotaskmem_string dir;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &dir)))
+        throw std::runtime_error("Cannot locate LocalAppData");
+    return fs::path(dir.get()) / L"EziApp";
+}
+
+#if !BUILDTYPE(DEBUG)
+// MSI owns registration. Never adopt a missing/corrupt registration based on a path alone.
+std::wstring InstalledInstance(const String &package)
+{
+    const auto key = L"Software\\EziApp\\Installed\\" + utf8ToUtf16(package);
+    auto read = [&](PCWSTR value) {
+        wchar_t data[32768]{};
+        DWORD bytes = sizeof(data);
+        if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), value, RRF_RT_REG_SZ, nullptr, data, &bytes) != ERROR_SUCCESS)
+            throw std::runtime_error("Missing registration. Repair the installation using the MSI.");
+        return std::wstring(data);
+    };
+    wchar_t current[32768]{};
+    const auto n = GetModuleFileNameW(nullptr, current, ARRAYSIZE(current));
+    auto instance = read(L"Instance");
+    if (!n || n >= ARRAYSIZE(current) || _wcsicmp(current, read(L"Executable").c_str()) || !ValidInstance(instance))
+        throw std::runtime_error("This application is not running from its registered installation.");
+    return instance;
+}
+#endif
+} // namespace
+
 EziEnv::EziEnv()
 {
-    // 从改软件的env文件中获取env所属程序的路径
-    // 并对比其和自身是否是同一个程序
-    // 如果是初次运行则创建该文件
-    // 如果所属路径是其他程序并且存在，就提醒冲突
-    // 如果不存在则提示清除数据并重新创建
-    auto config = Resource::GetInstance().GetConfig();
-    auto package = CFGRES<std::string>("application.package", "com.ezi.app");
-    auto appName = CFGRES<std::string>("application.name", "EziApp");
-    PWSTR appDataPath = nullptr;
-    SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appDataPath);
-    envFilePath = utf16ToUtf8(appDataPath) + "\\EziApps\\" + package + ".env";
-    CoTaskMemFree(appDataPath);
-
-    wchar_t programPathC[MAX_PATH];
-
-    Dialog dialog(nullptr, appName);
-
-    DWORD result = GetModuleFileNameW(NULL, programPathC, MAX_PATH);
-    if (result == 0 || result == MAX_PATH)
-    {
-        dialog.Message("错误", "无法获取程序路径", MessageType::Error);
-        exit(1);
-    }
-
-    auto programPath = utf16ToUtf8(std::wstring(programPathC));
-
-    std::ifstream envFile(envFilePath);
-
-    if (envFile.is_open())
-    {
-        try
-        {
-            std::vector<uint8_t> binary((std::istreambuf_iterator<char>(envFile)), std::istreambuf_iterator<char>());
-
-            envData = Json::from_msgpack(binary);
-        }
-        catch (const Json::parse_error &e)
-        {
-            println("failed to parse env file:", envFilePath);
-        }
-    }
-
-    if (envData.contains("ownerPath") == false)
-    {
-        // 首次运行，创建.env文件
-        envData = Json{};
-
-        envData["ownerPath"] = programPath;
-        envData["appName"] = appName;
-        envData["package"] = package;
-        envData["version"] = CFGRES<std::string>("application.version", "0.0.0");
-        std::ofstream newEnvFile(envFilePath);
-        newEnvFile << envData.dump();
-        std::vector<uint8_t> binary = Json::to_msgpack(envData);
-        newEnvFile.write(reinterpret_cast<const char *>(binary.data()), binary.size());
-    }
-
-    auto ownerPath = envData.value("ownerPath", "");
-    auto ownerAppName = envData.value("appName", "unkown");
-    if (ownerPath != programPath)
-    {
-        std::ifstream ownerFile(ownerPath);
-        if (ownerFile.is_open())
-        {
-            // 应用冲突且存在
-            std::string msg =
-                "与其他应用程序冲突,想要继续运行此应用请先卸载\n应用程序：" + ownerAppName + "\n" + ownerPath;
-            dialog.Message("包名冲突:" + package, msg, MessageType::Error);
-            exit(1);
-        }
-        else
-        {
-            // 应用冲突但不存在
-            DialogButtons buttons{{true, "清除数据并继续"}, {false, "退出应用"}};
-
-            std::string msg = "你最近似乎移动了此应用的位置,想要继续运行此应用,你必须先清除 " + appName + " 的数据。";
-
-            bool result = dialog.Message("清除数据", msg, MessageType::Warning, buttons, false);
-            if (!result)
-            {
-                exit(0);
-            }
-            // 清除数据并重建.env文件
-            isNeedReset = true;
-            envData["ownerPath"] = programPath;
-            envData["appName"] = appName;
-            envData["package"] = package;
-            envData["version"] = CFGRES<std::string>("application.version", "0.0.0");
-            std::ofstream newEnvFile(envFilePath);
-            std::vector<uint8_t> binary = Json::to_msgpack(envData);
-            newEnvFile.write(reinterpret_cast<const char *>(binary.data()), binary.size());
-        }
-    }
+    auto package = CFGRES<String>("application.package", "");
+    if (!ValidPackage(package))
+        throw std::runtime_error("Invalid application.package");
+#if BUILDTYPE(DEBUG)
+    auto id = CFGRES<String>("application.devId", "");
+    if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != String::npos)
+        throw std::runtime_error("Missing project ID. Update @eziapp-org/builder.");
+    dataDir = LocalRoot() / L"Dev" / id;
+    origin = CFGRES<String>("application.devEntry", "");
+    if (!ValidDevOrigin(origin))
+        throw std::runtime_error("Expected a loopback Vite origin");
+#else
+    dataDir = LocalRoot() / L"Data" / InstalledInstance(package);
+    origin = "https://" + package + "/";
+#endif
+    fs::create_directories(dataDir);
 }
 
 EziEnv &EziEnv::GetInstance()
@@ -116,67 +67,45 @@ EziEnv &EziEnv::GetInstance()
     return instance;
 }
 
-void EziEnv::SaveVar(std::string key, Object value)
+std::optional<Position> EziEnv::GetRememberedWindowPosition() const
 {
-    envData[key] = value;
-    std::ofstream envFile(envFilePath);
-    std::vector<uint8_t> binary = Json::to_msgpack(envData);
-    envFile.write(reinterpret_cast<const char *>(binary.data()), binary.size());
+    std::ifstream input(dataDir / L"window.json", std::ios::binary);
+    if (!input)
+        return {};
+    auto j = Json::parse(input, nullptr, false);
+    if (!j.is_object() || !j.contains("x") || !j.contains("y") || !j["x"].is_number_integer() ||
+        !j["y"].is_number_integer())
+        return {};
+    return Position{j["x"].get<int>(), j["y"].get<int>()};
 }
 
-std::string EziEnv::GetVar(std::string key)
+void EziEnv::SetRememberedWindowPosition(Position pos) const noexcept
 {
-    return envData.value(key, "");
-}
-
-bool EziEnv::IsNeedReset() const
-{
-    return isNeedReset;
-}
-Position EziEnv::GetRememberedWindowPosition()
-{
-    if (envData.contains("windowPosition"))
+    try
     {
-        auto position = envData["windowPosition"];
-        if (position.contains("x") && position.contains("y"))
-        {
-            return {position["x"].get<int>(), position["y"].get<int>()};
-        }
+        auto target = dataDir / L"window.json";
+        auto temp = dataDir / (std::to_wstring(GetCurrentProcessId()) + L".tmp");
+        std::ofstream stream(temp, std::ios::binary | std::ios::trunc);
+        stream << Json{{"x", pos.x}, {"y", pos.y}};
+        stream.close();
+        if (!stream || !MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            DeleteFileW(temp.c_str());
     }
-    throw std::runtime_error("Invalid windowPosition data");
-}
-void EziEnv::SetRememberedWindowPosition(const Position &pos)
-{
-    Object position{{"x", pos.x}, {"y", pos.y}};
-    SaveVar("windowPosition", position);
+    catch (...)
+    { /* Window placement must not prevent shutdown. */
+    }
 }
 
-bool EziEnv::PermissionRequest(std::string permissionName)
+bool EziEnv::PermissionRequest(const String &name)
 {
-    static Dialog dialog(nullptr, CFGRES<std::string>("application.name", "EziApp"));
-
-    static std::map<std::string, bool> permissionOnceCache;
-
-    std::string permissionKey = "permission:" + permissionName;
-
-    if (permissionOnceCache.contains(permissionKey))
-    {
-        return permissionOnceCache[permissionKey];
-    }
-
-    auto result = dialog.PermissionRequest(permissionName);
-    if (result == PermissionResult::AlwaysAllow)
-    {
-        permissionOnceCache[permissionKey] = true;
-        return true;
-    }
-    else if (result == PermissionResult::AllowOnce)
-    {
-        return true;
-    }
-    else
-    {
+    if (name.empty())
         return false;
-    }
+    if (granted.contains(name))
+        return true;
+    Dialog prompt(nullptr, CFGRES<String>("application.name", "EziApp"));
+    auto result = prompt.PermissionRequest(name);
+    if (result == PermissionResult::AlwaysAllow)
+        granted.insert(name);
+    return result == PermissionResult::AlwaysAllow || result == PermissionResult::AllowOnce;
 }
 } // namespace ezi

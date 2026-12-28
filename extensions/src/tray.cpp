@@ -74,7 +74,7 @@ static void ClearTrayMenu(HMENU hMenu)
     int count = GetMenuItemCount(hMenu);
     for (int i = count - 1; i >= 0; --i)
     {
-        RemoveMenu(hMenu, 0, MF_BYPOSITION);
+        DeleteMenu(hMenu, 0, MF_BYPOSITION);
     }
 }
 
@@ -144,7 +144,6 @@ LRESULT CALLBACK Tray::TrayProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         switch (eventId)
         {
         case TRAY_MENU_EXIT_ID: {
-            Tray::GetInstance().Hide();
             Application::GetInstance().Exit(0);
             break;
         }
@@ -154,6 +153,8 @@ LRESULT CALLBACK Tray::TrayProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             if (!IsWindow(mainWindow))
             {
                 auto &windows = Application::GetInstance().GetWindowList();
+                if (windows.empty())
+                    break;
                 mainWindow = windows.at(0)->GetWinId();
             }
             if (IsIconic(mainWindow))
@@ -225,7 +226,7 @@ Tray::Tray()
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(1));
-    strncpy_s(nid.szTip, utf8ToGbk(appName).c_str(), appName.size());
+    strncpy_s(nid.szTip, utf8ToGbk(appName).c_str(), _TRUNCATE);
     isShown = false;
 #endif
 }
@@ -245,14 +246,15 @@ void Tray::Show(WinId mainWindow)
 {
     if (isShown)
         return;
-    isShown = true;
 
     this->mainWindow = mainWindow;
     if (GetMenuItemCount(hTrayMenu) == 0)
     {
         Private::AppendBaseMenuItems(hTrayMenu, false);
     }
-    Shell_NotifyIcon(NIM_ADD, &nid);
+    isShown = Shell_NotifyIcon(NIM_ADD, &nid) != FALSE;
+    if (!isShown)
+        throw std::runtime_error("Tray icon unavailable");
 }
 
 void Tray::Hide()
@@ -304,7 +306,9 @@ Object hide(Object args)
 Object setContextMenu(Object args)
 {
     std::vector<MenuItem> menuItems = Private::ParseMenuItemsFromJson(args["menuItems"]);
-    Tray::GetInstance().SetContextMenu(menuItems);
+    auto &tray = Tray::GetInstance();
+    tray.SetEventReceiver(Private::GetWindowById(args["senderWinId"]).GetWinId());
+    tray.SetContextMenu(menuItems);
     return "success";
 }
 } // namespace tray

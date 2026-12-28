@@ -18,14 +18,23 @@
 
 # ⚙️ eziapp-core
 
-- ⚡ **Instant Feedback** — Vite cold start & HMR, changes show immediately.  
-- 🧩 **Native API Calls** — Use TS/JS to access tray, FS, terminal.  
-- 🎨 **Native Look** — Supports mica, acrylic, OS‑style windows.  
-- 🛠️ **One‑Command Build** — Scaffold, run, and package with one CLI.  
-- 📦 **Lightweight** — Smaller binaries, faster startup.  
-- 🔐 **Secure Boundaries** — Permission model, least privilege by default.  
+- ⚡ **Instant Feedback** — Vite cold start & HMR, changes show immediately.
+- 🧩 **Native API Calls** — Typed windows, tray, shortcuts and user-selected files.
+- 🎨 **Native Look** — Supports mica, acrylic, OS‑style windows.
+- 🛠️ **One‑Command Build** — Develop with Vite and distribute a per-user Windows x64 MSI.
+- 📦 **Lightweight** — Compressed resources embedded into the installed application.
+- 🔐 **Permissions** — Session prompts and separate WebView2 profiles. Not an OS sandbox.
 
 ## 🚀 Quick Start
+
+The MSI workflow requires matching local builds; see the Builder README before testing an unpublished version.
+
+```bat
+cd ..\eziapp-builder
+npm run example -- release
+```
+
+Published CLI (may still use the previous format):
 
 ```bash
 npm create eziapp@latest
@@ -39,7 +48,7 @@ npm run build
 
 - [**Docs**](https://github.com/eziapp-org/document) — Documentation for EziApp
 - [**Create**](https://github.com/eziapp-org/create) — Project scaffolding tool
-- [**Builder**](https://github.com/eziapp-org/builder) — Cross‑platform packager
+- [**Builder**](https://github.com/eziapp-org/builder) — Windows MSI packager
 - [**Bridge**](https://github.com/eziapp-org/bridge) — JavaScript bridge for native APIs
 - [**Core**](https://github.com/eziapp-org/core) — Core runtime and utilities
 

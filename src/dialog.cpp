@@ -17,8 +17,8 @@ void Dialog::Alert(String message)
 
 bool Dialog::Confirm(String message)
 {
-    DialogButtons buttons{{true, "是"}, {false, "否"}};
-    return Message(appName + " 提示", message, MessageType::None, buttons, false);
+    DialogButtons buttons{{IDYES, "是"}, {IDNO, "否"}};
+    return Message(appName + " 提示", message, MessageType::None, buttons, IDNO) == IDYES;
 }
 
 BeforeCloseResult Dialog::BeforeCloseRequest(BeforeCloseArgs args)
@@ -40,7 +40,7 @@ PermissionResult Dialog::PermissionRequest(String permissionName)
                           {(uint8_t)PermissionResult::Deny, "拒绝"}};
 
     return (PermissionResult)Message(appName + " 请求权限", appName + " 想要 " + permissionName, MessageType::Warning,
-                                     buttons, (int)PermissionResult::AllowOnce);
+                                     buttons, (int)PermissionResult::Deny);
 }
 
 int Dialog::Message(String title, String message, MessageType type, DialogButtons buttons, int defaultButton)
@@ -107,7 +107,7 @@ int Dialog::Message(String title, String message, MessageType type, DialogButton
     HRESULT hr = TaskDialogIndirect(&_config, &nButtonPressed, nullptr, nullptr);
     if (FAILED(hr))
     {
-        return defaultButton;
+        return IDCANCEL;
     }
     return nButtonPressed;
 }

@@ -1,6 +1,6 @@
 #include "application.hpp"
 #include "platform.hpp"
-#include "print.hpp"
+#include "policy.hpp"
 #include "window.hpp"
 
 #if OS(WINDOWS)
@@ -15,45 +15,35 @@
 namespace ezi
 {
 Application::Application()
-#if OS(WINDOWS)
 {
-    auto packageName = CFGRES<String>("application.package", "com.ezi.app");
-    this->windowClassName = "EziWindowClass_" + packageName;
-
-    // 检查是否单例模式
+    const auto &env = EziEnv::GetInstance();
+    String key = utf16ToUtf8(env.DataDir().filename().wstring());
+    windowClassName = "EziWindowClass_" + key;
     if (CFGRES<bool>("application.singleInstance", false))
     {
-        String mutexName = "EziAppSingleInstanceMutex_" + packageName;
-        HANDLE hMutex = CreateMutexA(NULL, FALSE, mutexName.c_str());
+        instanceLock.reset(CreateMutexA(nullptr, FALSE, ("EziAppSingleInstanceMutex_" + key).c_str()));
+        if (!instanceLock)
+            throw std::runtime_error("Cannot create application mutex");
         if (GetLastError() == ERROR_ALREADY_EXISTS)
         {
-            HWND hWnd = FindWindow(this->windowClassName.c_str(), NULL);
-            if (hWnd)
+            if (HWND hwnd = FindWindowA(windowClassName.c_str(), nullptr))
             {
-                ShowWindow(hWnd, SW_SHOW);
-                SetForegroundWindow(hWnd);
+                ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+                SetForegroundWindow(hwnd);
             }
-            exit(0);
+            exiting = true;
+            return;
         }
     }
-
-    // 初始化COM
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    // 初始化WebView2环境
-    auto &webview = Webview::GetInstance();
-    webview.CreateEnv();
-    // 初始化GDI+
-    Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, NULL);
-    // 初始化EziEnv
-    EziEnv::GetInstance();
+    if (Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr) != Gdiplus::Ok)
+        throw std::runtime_error("Cannot initialize GDI+");
 }
-#endif
-
 Application::~Application()
 {
-    Gdiplus::GdiplusShutdown(gdiplusToken);
+    windows.clear();
+    if (gdiplusToken)
+        Gdiplus::GdiplusShutdown(gdiplusToken);
 }
-
 Application &Application::GetInstance()
 {
     static Application instance;
@@ -61,112 +51,78 @@ Application &Application::GetInstance()
 }
 
 int Application::Run()
-#if OS(WINDOWS)
 {
-    MSG msg;
-    while (GetMessage(&msg, NULL, 0, 0))
+    if (exiting)
+        return 0;
+    Webview::GetInstance().CreateEnv();
+    MSG msg{};
+    int status;
+    while ((status = GetMessage(&msg, nullptr, 0, 0)) > 0)
     {
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }
-    return 0;
+    windows.clear();
+    Webview::GetInstance().Shutdown();
+    return status < 0 ? 1 : static_cast<int>(msg.wParam);
 }
-#endif
 
 Window &Application::CrtWindowByOption(const Object &options)
 {
-    Window *window = new Window(options);
-    if (windows.empty())
-    {
-        masterWindow = window;
-    }
-
-    String src = at<String>(options, "src", "index.html");
-    if (src.starts_with("http"))
-        window->SetUrl(src);
-    else
-    {
-#if BUILDTYPE(DEBUG)
-        window->SetUrl(CFGRES<String>("application.devEntry", "http://localhost:5173") + src);
-#else
-        static String baseUrl = "https://" + CFGRES<String>("application.package", "com.ezi.app") + "/";
-        window->SetUrl(baseUrl + src);
-#endif
-    }
-
+    if (confirming || exiting)
+        throw std::runtime_error("Application closing");
+    auto src = at<String>(options, "src", "index.html");
+    if (!IsLocalEntry(src))
+        throw std::runtime_error("Window entry must be a local relative path");
+    auto window = std::make_shared<Window>(options);
+    window->SetUrl(EziEnv::GetInstance().Origin() + src);
+    Webview::GetInstance().CreateController(*window);
     windows.push_back(window);
     return *window;
 }
 
-// 只能在WM_CLOSE消息中调用
-void Application::DelWindowById(WinId winId)
+void Application::Remove(Window &window)
 {
-    // 判断是否要记录窗口位置
-    if (masterWindow != nullptr && masterWindow->GetWinId() == winId)
+    if (windows.front().get() == &window && !IsIconic(window.GetWinId()))
     {
-        // 删除的窗口是主窗口
-        masterWindow = nullptr;
-
-        // 判断是否需要记录窗口位置
-        auto config = ezi::Resource::GetInstance().GetConfig();
-        if (config.contains("window") && config["window"].contains("position"))
-        {
-            auto position = config["window"]["position"];
-            if (position.is_string() && position.get<String>() == "remembered")
-            {
-                Position winPos = GetWindowById(winId).GetPosition();
-                EziEnv::GetInstance().SetRememberedWindowPosition(winPos);
-            }
-        }
+        const auto &config = Resource::GetInstance().GetConfig();
+        if (config.contains("window") && config["window"].contains("position") &&
+            config["window"]["position"] == "remembered")
+            EziEnv::GetInstance().SetRememberedWindowPosition(window.GetPosition());
     }
-
-    // 删除窗口
-    for (auto it = windows.begin(); it != windows.end(); ++it)
-    {
-        if ((*it)->GetWinId() == winId)
-        {
-            delete *it;
-            windows.erase(it);
-            break;
-        }
-    }
-
-    if (windows.empty())
-    {
-        // 没有窗口要退出应用
-        if (!exiting)
-        {
-            Exit(0);
-        }
-        else
-        {
-            PostQuitMessage(0);
-        }
-    }
-    else
-    {
-        // 没有可以被用户看到的窗口也要退出应用
-        ExitIfNoVisibleWindow();
-    }
+    auto keepAlive = window.shared_from_this();
+    std::erase(windows, keepAlive);
+    keepAlive->Dispose();
 }
 
-Window &Application::GetWindowById(WinId winId)
+void Application::RequestClose(WinId id)
+{
+    if (confirming || exiting)
+        return;
+    auto &window = GetWindowById(id);
+    confirming = true;
+    const bool close = window.ConfirmClose();
+    if (close)
+        Remove(window);
+    confirming = false;
+    if (!close)
+        return;
+    if (windows.empty())
+        Exit(0);
+    else
+        ExitIfNoVisibleWindow();
+}
+Window &Application::GetWindowById(WinId id)
 {
     for (auto &win : windows)
-    {
-        if (win->GetWinId() == winId)
-        {
+        if (win->GetWinId() == id)
             return *win;
-        }
-    }
     throw std::runtime_error("Window not found");
 }
-
 String Application::GetWindowClassName()
 {
     return windowClassName;
 }
-
 WindowList &Application::GetWindowList()
 {
     return windows;
@@ -174,57 +130,39 @@ WindowList &Application::GetWindowList()
 
 int Application::Exit(int code)
 {
-    if (exiting)
-    {
-        PostQuitMessage(code);
+    if (confirming || exiting)
         return code;
+    // No window or tray icon is destroyed before all windows have agreed.
+    confirming = true;
+    for (auto &win : windows)
+    {
+        if (!win->ConfirmClose())
+        {
+            confirming = false;
+            win->Show();
+            return code;
+        }
     }
+    confirming = false;
     exiting = true;
-
-    // 同步关闭窗口，确保 Window/controller/view 在 COM 反初始化前释放
-    std::vector<HWND> winIds;
-    winIds.reserve(windows.size());
-    for (auto *win : windows)
-    {
-        if (win)
-        {
-            winIds.push_back(win->GetWinId());
-        }
-    }
-    for (auto hwnd : winIds)
-    {
-        if (hwnd)
-        {
-            SendMessage(hwnd, WM_CLOSE, 0, 0);
-        }
-    }
-
-    Webview::GetInstance().Shutdown();
-    CoUninitialize();
+    while (!windows.empty())
+        Remove(*windows.back());
     PostQuitMessage(code);
     return code;
 }
 
-void Application::ExitIfNoVisibleWindow()
+void Application::ExitIfNoVisibleWindow(bool deferred)
 {
-    if (Tray::GetInstance().IsShown())
+    if (exiting || confirming || Tray::GetInstance().IsShown())
         return;
-    bool hasWindowVisible = false;
-    for (auto &win : windows)
-    {
+    for (const auto &win : windows)
         if (win->IsVisible())
-        {
-            hasWindowVisible = true;
-            break;
-        }
-    }
-    if (!hasWindowVisible)
-    {
-#if BUILDTYPE(DEBUG)
-        std::cout << "\x1b[33mapplication without tray cannot hide all windows.\x1b[0m" << std::endl;
-#endif
+            return;
+    // Don't tear down COM/WebView in a WebMessageReceived callback.
+    if (!deferred)
         Exit(0);
-    }
+    else if (!windows.empty())
+        PostMessageW(windows.front()->GetWinId(), WM_APP + 17, 0, 0);
 }
 
 SystemVersion Application::GetSystemVersion()

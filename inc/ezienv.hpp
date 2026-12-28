@@ -1,36 +1,41 @@
 #pragma once
-
 #include "json.hpp"
-#include <string>
+#include <filesystem>
+#include <optional>
+#include <unordered_set>
 
 namespace ezi
 {
-struct Position;
+struct Position
+{
+    int x;
+    int y;
+};
 
 class EziEnv
 {
-  private:
-    Json envData;
-    bool isNeedReset = false;
-    String envFilePath;
+  public:
+    static EziEnv &GetInstance();
+    const std::filesystem::path &DataDir() const
+    {
+        return dataDir;
+    }
+    const String &Origin() const
+    {
+        return origin;
+    }
+    bool IsLocal(const String &url) const
+    {
+        return url.starts_with(origin);
+    }
+    std::optional<Position> GetRememberedWindowPosition() const;
+    void SetRememberedWindowPosition(Position pos) const noexcept;
+    bool PermissionRequest(const String &permissionName);
 
   private:
     EziEnv();
-    EziEnv(const EziEnv &) = delete;
-    EziEnv &operator=(const EziEnv &) = delete;
-
-    void SaveVar(std::string key, Object value);
-    std::string GetVar(std::string key);
-
-  public:
-    bool IsNeedReset() const;
-
-  public:
-    static EziEnv &GetInstance();
-
-    Position GetRememberedWindowPosition();
-    void SetRememberedWindowPosition(const Position &pos);
-    bool PermissionRequest(std::string permissionName);
+    std::filesystem::path dataDir;
+    String origin;
+    std::unordered_set<String> granted;
 };
-
 } // namespace ezi

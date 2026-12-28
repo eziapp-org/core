@@ -2,7 +2,9 @@
 #include "ezienv.hpp"
 #include "json.hpp"
 #include "platform.hpp"
+#include <memory>
 #include <vector>
+#include <wil/resource.h>
 
 #if OS(WINDOWS)
 #include <gdiplus.h>
@@ -21,16 +23,18 @@ struct SystemVersion
 class Webview;
 class Window;
 
-typedef std::vector<Window *> WindowList;
+typedef std::vector<std::shared_ptr<Window>> WindowList;
 typedef HWND WinId;
 
 class Application
 {
   private:
     WindowList windows;
-    Window *masterWindow = nullptr;
+    bool confirming = false;
+    wil::unique_handle instanceLock;
+    void Remove(Window &window);
     bool exiting = false;
-    ULONG_PTR gdiplusToken;
+    ULONG_PTR gdiplusToken{};
     String windowClassName;
 
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
@@ -43,7 +47,7 @@ class Application
 
   public:
     Window &CrtWindowByOption(const Object &options);
-    void DelWindowById(WinId winId);
+    void RequestClose(WinId winId);
     Window &GetWindowById(WinId winId);
     WindowList &GetWindowList();
     SystemVersion GetSystemVersion();
@@ -55,6 +59,6 @@ class Application
     int Run();
     int Exit(int code);
 
-    void ExitIfNoVisibleWindow();
+    void ExitIfNoVisibleWindow(bool deferred = true);
 };
 } // namespace ezi

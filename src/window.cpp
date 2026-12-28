@@ -19,10 +19,10 @@ namespace ezi
 namespace Private
 {
 #if OS(WINDOWS)
-static void UpdateWindowTheme(HWND hwnd)
+static void UpdateWindowTheme(HWND hwnd, const String &theme)
 {
     // 使用 bool 会导致设置失败
-    BOOL isDark = Utils::IsDarkMode();
+    BOOL isDark = theme == "dark" || (theme == "system" && Utils::IsDarkMode());
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &isDark, sizeof(isDark));
 }
 
@@ -41,12 +41,12 @@ static void DrawSplashScreen(Graphics &graphics, Window &window)
         return;
     }
     ColorMatrix colorMatrix = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
-                               0.0f, 0.0f, 0.0f, 0.0f, 0.0f, splash.aplha, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+                               0.0f, 0.0f, 0.0f, 0.0f, 0.0f, splash.alpha, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
 
     ImageAttributes imgAttr;
     imgAttr.SetColorMatrix(&colorMatrix, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
 
-    graphics.DrawImage(splash.image, RectF(x, y, splash.width, splash.height), 0, 0, splash.image->GetWidth(),
+    graphics.DrawImage(splash.image.get(), RectF(x, y, splash.width, splash.height), 0, 0, splash.image->GetWidth(),
                        splash.image->GetHeight(), UnitPixel, &imgAttr);
 }
 #endif
@@ -60,8 +60,14 @@ namespace ezi
 LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     Window *window = (Window *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
+    if (!window)
+        return DefWindowProc(hwnd, uMsg, wParam, lParam);
     switch (uMsg)
     {
+    case WM_MOUSEACTIVATE:
+        if (!window->IsFocusable())
+            return MA_NOACTIVATE;
+        break;
     case WM_TIMER: {
         if (wParam == 1)
         {
@@ -82,8 +88,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     KillTimer(hwnd, 1);
                     return 0;
                 }
-                splash.aplha -= 0.1f;
-                if (splash.aplha < 0.0f)
+                splash.alpha -= 0.1f;
+                if (splash.alpha < 0.0f)
                 {
                     window->SetStatus(WindowStatus::Ready);
                     KillTimer(hwnd, 1);
@@ -102,7 +108,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     }
 
     case WM_SETTINGCHANGE: {
-        Private::UpdateWindowTheme(hwnd);
+        Private::UpdateWindowTheme(hwnd, window->Theme());
         if (window->GetAccentColor() == "system")
         {
             auto view = window->GetView();
@@ -120,7 +126,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
-            FillRect(hdc, &ps.rcPaint, (HBRUSH)CreateSolidBrush(RGB(0, 255, 1)));
+            SetDCBrushColor(hdc, RGB(0, 255, 1));
+            FillRect(hdc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             EndPaint(hwnd, &ps);
             break;
         }
@@ -140,24 +147,33 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         int height = ps.rcPaint.bottom - ps.rcPaint.top;
 
         HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP memBitmap = CreateCompatibleBitmap(hdc, width, height);
+        HBITMAP memBitmap = memDC ? CreateCompatibleBitmap(hdc, width, height) : nullptr;
+        if (!memBitmap)
+        {
+            if (memDC)
+                DeleteDC(memDC);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
         HBITMAP oldBitmap = (HBITMAP)SelectObject(memDC, memBitmap);
 
-        Graphics graphics(memDC);
+        {
+            Graphics graphics(memDC);
 
-        graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
 
-        // 抗锯齿
-        graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-        graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            // 抗锯齿
+            graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+            graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
 
-        GraphicsState state = graphics.Save();
+            GraphicsState state = graphics.Save();
 
-        // 获取系统缩放因子
-        float scaleFactor = window->GetScaleFactor();
-        graphics.ScaleTransform(scaleFactor, scaleFactor);
-        Private::DrawSplashScreen(graphics, *window);
-        graphics.Restore(state);
+            // 获取系统缩放因子
+            float scaleFactor = window->GetScaleFactor();
+            graphics.ScaleTransform(scaleFactor, scaleFactor);
+            Private::DrawSplashScreen(graphics, *window);
+            graphics.Restore(state);
+        }
         BitBlt(hdc, 0, 0, width, height, memDC, 0, 0, SRCCOPY);
         SelectObject(memDC, oldBitmap);
         DeleteObject(memBitmap);
@@ -166,18 +182,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         break;
     }
 
-    case WM_CLOSE: {
-        auto &callback = window->GetOnCloseCallback();
-        if (callback)
-        {
-            bool showClose = callback();
-            if (!showClose)
-                return 0;
-        }
-        Application::GetInstance().DelWindowById(hwnd);
-        break;
+    case WM_CLOSE:
+        Application::GetInstance().RequestClose(hwnd);
+        return 0;
+    case WM_APP + 17:
+        Application::GetInstance().ExitIfNoVisibleWindow(false);
+        return 0;
+    case WM_DPICHANGED: {
+        auto rect = reinterpret_cast<RECT *>(lParam);
+        SetWindowPos(hwnd, nullptr, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
     }
-
     case WM_SIZE: {
         InvalidateRect(hwnd, nullptr, FALSE);
         auto controller = window->GetController();
@@ -190,7 +206,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         break;
     }
     case WM_HOTKEY: {
-        window->ExecuteScript("window.__ShortCutCallback_" + std::to_string(wParam) + "();");
+        window->ExecuteScript("window.__ShortCutCallback_" + std::to_string(wParam) + "?.();");
         break;
     }
 
@@ -218,7 +234,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 #if OS(WINDOWS)
 void Window::Show()
 {
-    ShowWindow(this->winId, SW_SHOW);
+    ShowWindow(this->winId, IsFocusable() ? SW_SHOW : SW_SHOWNOACTIVATE);
     UpdateWindow(this->winId);
 }
 #endif
@@ -249,7 +265,7 @@ Window::Window(const Object &options)
             auto code = GetLastError();
             MessageBox(nullptr, utf8ToGbk("注册窗口类失败，应用即将关闭。" + std::to_string(code)).c_str(), "Error",
                        MB_OK);
-            exit(1);
+            throw std::runtime_error("Window class registration failed");
         }
     }
 
@@ -303,25 +319,24 @@ Window::Window(const Object &options)
         if (position.is_object())
         {
             if (position.contains("x"))
-                x = position.get<int>() * scaleFactor;
+                x = position["x"].get<int>() * scaleFactor;
             if (position.contains("y"))
-                y = position.get<int>() * scaleFactor;
+                y = position["y"].get<int>() * scaleFactor;
         }
         else if (position.is_string())
         {
             auto posStr = position.get<String>();
             if (posStr == "remembered")
             {
-                try
+                if (auto pos = EziEnv::GetInstance().GetRememberedWindowPosition())
                 {
-                    auto winPos = EziEnv::GetInstance().GetRememberedWindowPosition();
-
-                    x = winPos.x * scaleFactor;
-                    y = winPos.y * scaleFactor;
-                }
-                catch (const std::exception &e)
-                {
-                    println("Get remembered window position failed");
+                    RECT area{int(pos->x * scaleFactor), int(pos->y * scaleFactor), int(pos->x * scaleFactor) + width,
+                              int(pos->y * scaleFactor) + height};
+                    if (MonitorFromRect(&area, MONITOR_DEFAULTTONULL))
+                    {
+                        x = area.left;
+                        y = area.top;
+                    }
                 }
             }
         }
@@ -336,28 +351,50 @@ Window::Window(const Object &options)
     splash.width = at<float>(options, "splashscreen.size.width", 150);
     splash.height = at<float>(options, "splashscreen.size.height", 150);
     String splashSrc = at<String>(options, "splashscreen.src", defaultSplashSrc);
-    splash.image = Resource::GetInstance().GetImage(splashSrc);
-    splash.aplha = 1.0f;
+    if (options.contains("splashscreen") && options["splashscreen"].is_object())
+    {
+        splash.image.reset(Resource::GetInstance().GetImage(splashSrc, splash.stream));
+        if (splash.image && splash.image->GetLastStatus() != Gdiplus::Ok)
+            splash.image.reset();
+    }
+    backgroundColor = options.value("backgroundColor", "");
+    theme = options.value("theme", "system");
+    bool fullscreen = options.value("fullscreen", false);
+    bool skipTaskbar = options.value("skipTaskbar", false);
+    ignoreKeyboard = options.value("ignoreKeyboardEvents", false);
+    ignoreMouse = options.value("ignoreMouseEvents", false);
+    if (fullscreen)
+    {
+        MONITORINFO info{sizeof(info)};
+        if (GetMonitorInfo(MonitorFromPoint({x, y}, MONITOR_DEFAULTTONEAREST), &info))
+        {
+            x = info.rcMonitor.left;
+            y = info.rcMonitor.top;
+            width = info.rcMonitor.right - x;
+            height = info.rcMonitor.bottom - y;
+        }
+    }
+    splash.alpha = 1.0f;
 
     // 创建窗口
-    this->winId = CreateWindowEx(0, cClassName, utf8ToGbk(title).c_str(), WS_OVERLAPPEDWINDOW, x, y, width, height,
-                                 nullptr, nullptr, hInstance, nullptr);
+    this->winId = CreateWindowEx(skipTaskbar ? WS_EX_TOOLWINDOW : 0, cClassName, utf8ToGbk(title).c_str(),
+                                 fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW, x, y, width, height, nullptr, nullptr,
+                                 hInstance, nullptr);
 
     if (this->winId == NULL)
     {
         auto code = GetLastError();
         MessageBox(nullptr, utf8ToGbk("窗口创建失败，应用即将关闭。" + std::to_string(code)).c_str(), "Error", MB_OK);
-        exit(1);
+        throw std::runtime_error("Window creation failed");
     }
 
-    // 创建WebView2控制器
-    Webview::GetInstance().CreateController(*this);
+    auto rollback = wil::scope_exit([this] { Dispose(); });
 
     // 关联窗口实例
     SetWindowLongPtr(this->winId, GWLP_USERDATA, (LONG_PTR)this);
 
     // 无边框
-    if (at<bool>(options, "borderless", false))
+    if (fullscreen || at<bool>(options, "borderless", false))
     {
         SetBorderless(true);
     }
@@ -393,8 +430,8 @@ Window::Window(const Object &options)
         if (minSize.is_object())
         {
             Size size;
-            size.width = at<int>(minSize, "width", 0) * scaleFactor;
-            size.height = at<int>(minSize, "height", 0) * scaleFactor;
+            size.width = at<int>(minSize, "width", 0);
+            size.height = at<int>(minSize, "height", 0);
             SetMinSize(size);
         }
     }
@@ -409,28 +446,77 @@ Window::Window(const Object &options)
     SetBackgroundMode(bgMode);
 
     // 更新深色模式
-    Private::UpdateWindowTheme(this->winId);
+    if (ignoreKeyboard)
+        SetFocusable(false);
+    Private::UpdateWindowTheme(this->winId, theme);
+    rollback.release();
 }
 #endif
+
+Window::~Window()
+{
+    Dispose();
+}
+void Window::RegisterShortcut(int id, UINT modifiers, UINT vk)
+{
+    if (id < 1 || id >= 0xc000 || !shortcuts.insert(id).second)
+        throw std::runtime_error("Invalid or duplicate shortcut");
+    if (!RegisterHotKey(winId, id, modifiers, vk))
+    {
+        shortcuts.erase(id);
+        throw std::runtime_error("Shortcut already in use or unavailable");
+    }
+}
+void Window::UnregisterShortcut(int id)
+{
+    if (!shortcuts.contains(id) || !UnregisterHotKey(winId, id))
+        throw std::runtime_error("Shortcut not registered");
+    shortcuts.erase(id);
+}
+void Window::ClearShortcuts()
+{
+    for (auto id : shortcuts)
+        UnregisterHotKey(winId, id);
+    shortcuts.clear();
+}
+
+void Window::Dispose()
+{
+    if (!winId)
+        return;
+    ClearShortcuts();
+    auto hwnd = std::exchange(winId, nullptr);
+    SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
+    KillTimer(hwnd, 1);
+    if (controller)
+        controller->Close();
+    view.reset();
+    controller.reset();
+    DestroyWindow(hwnd);
+}
+bool Window::ConfirmClose()
+{
+    try
+    {
+        auto confirm = onCloseCallback;
+        return !confirm || confirm();
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
 
 void Window::SetUrl(String url)
 {
     this->url = url;
-    if (view)
-    {
-        view->Navigate(utf8ToUtf16(url).c_str());
-    }
-    else
-    {
-        println("navigate fail, view is not created");
-    }
 }
 void Window::SetTitle(String title)
 {
     this->title = title;
     if (winId)
     {
-        SetWindowText(winId, utf8ToGbk(title).c_str());
+        SetWindowTextW(winId, utf8ToUtf16(title).c_str());
     }
 }
 
@@ -466,8 +552,12 @@ void Window::SetView(View view)
 
 void Window::SetStatus(WindowStatus status)
 {
+    if (status == WindowStatus::Switching && !splash.image)
+        status = WindowStatus::Ready;
     if (status == WindowStatus::Ready)
     {
+        splash.image.reset();
+        splash.stream.reset();
         // 窗口准备好之后设置webview框架
         RECT bounds;
         GetClientRect(winId, &bounds);
@@ -527,6 +617,13 @@ void Window::SetBackgroundMode(BackgroundMode mode)
         SetWindowLong(this->winId, GWL_EXSTYLE, GetWindowLong(this->winId, GWL_EXSTYLE) & ~WS_EX_LAYERED);
         InvalidateRect(this->winId, nullptr, TRUE);
     }
+    if (ignoreMouse)
+    {
+        SetWindowLong(winId, GWL_EXSTYLE,
+                      GetWindowLong(winId, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        if (mode != BackgroundMode::transparent)
+            SetLayeredWindowAttributes(winId, 0, 255, LWA_ALPHA);
+    }
 }
 WindowStatus Window::GetStatus() const
 {
@@ -572,9 +669,13 @@ void Window::Reload()
 
 void Window::Focus()
 {
+    if (!IsFocusable())
+        return;
     auto winId = this->GetWinId();
     SetForegroundWindow(winId);
     SetFocus(winId);
+    if (controller)
+        controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }
 
 void Window::Blur()
@@ -641,7 +742,7 @@ bool Window::IsMovable()
 
 bool Window::IsFocusable()
 {
-    return (GetWindowLong(this->winId, GWL_STYLE) & WS_TABSTOP) != 0;
+    return (GetWindowLong(winId, GWL_EXSTYLE) & WS_EX_NOACTIVATE) == 0;
 }
 
 bool Window::IsFocused()
@@ -725,16 +826,10 @@ void Window::SetMovable(bool enable)
 
 void Window::SetFocusable(bool enable)
 {
-    LONG style = GetWindowLong(this->winId, GWL_STYLE);
-    if (enable)
-    {
-        style |= WS_TABSTOP;
-    }
-    else
-    {
-        style &= ~WS_TABSTOP;
-    }
-    SetWindowLong(this->winId, GWL_STYLE, style);
+    if (ignoreKeyboard || ignoreMouse)
+        enable = false;
+    auto style = GetWindowLong(winId, GWL_EXSTYLE);
+    SetWindowLong(winId, GWL_EXSTYLE, enable ? style & ~WS_EX_NOACTIVATE : style | WS_EX_NOACTIVATE);
 }
 
 void Window::SetBorderless(bool enable)

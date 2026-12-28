@@ -47,7 +47,7 @@ Object registerHotKey(Object args)
     if (key.length() == 1)
     {
         // 获取该字符变成大写的ASCII码
-        vk = toupper(key[0]);
+        vk = toupper(static_cast<unsigned char>(key[0]));
     }
     else
     {
@@ -62,19 +62,24 @@ Object registerHotKey(Object args)
         }
     }
 
-    if (!RegisterHotKey(senderWindow.GetWinId(), args["id"], modifiers, vk))
-    {
-        throw std::runtime_error("Failed to register hotkey");
-    }
+    senderWindow.RegisterShortcut(args.at("id").get<int>(), modifiers, vk);
     return "success";
 }
 } // namespace shortcut
 
 namespace shortcut
 {
+Object unregisterHotKey(Object args)
+{
+    auto &sender = Private::GetWindowById(args.at("senderWinId"));
+    sender.UnregisterShortcut(args.at("id").get<int>());
+    return "success";
+}
+
 void Mount()
 {
     REG(shortcut, registerHotKey);
+    REG(shortcut, unregisterHotKey);
 }
 
 } // namespace shortcut

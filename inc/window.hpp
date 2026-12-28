@@ -1,4 +1,5 @@
 #pragma once
+#include "ezienv.hpp"
 #include "platform.hpp"
 #include <string>
 #if OS(WINDOWS)
@@ -9,6 +10,7 @@
 #include "json.hpp"
 #include "webview.hpp"
 #include <functional>
+#include <memory>
 
 namespace ezi
 {
@@ -36,33 +38,33 @@ struct Size
     int height;
 };
 
-struct Position
-{
-    int x;
-    int y;
-};
-
 struct Splash
 {
-    Gdiplus::Image *image;
+    wil::com_ptr<IStream> stream;
+    std::unique_ptr<Gdiplus::Image> image;
 
     float width;
     float height;
-    float aplha;
+    float alpha;
 };
 
-class Window
+class Window : public std::enable_shared_from_this<Window>
 {
   private:
     String title;
     String url;
-    WinId winId;
+    WinId winId{};
     Controller controller;
     View view;
     WindowStatus status;
     String accentColor;
     Splash splash;
     Size minSize{100, 100};
+    bool ignoreKeyboard = false;
+    bool ignoreMouse = false;
+    String backgroundColor;
+    String theme = "system";
+    std::unordered_set<int> shortcuts;
     bool movable{true};
     bool isBorderless{false};
 
@@ -71,7 +73,25 @@ class Window
     BackgroundMode backgroundMode = BackgroundMode::opaque;
 
   public:
-    Window(const Object &options);
+    explicit Window(const Object &options);
+    ~Window();
+    void Dispose();
+    void RegisterShortcut(int id, UINT modifiers, UINT vk);
+    void UnregisterShortcut(int id);
+    void ClearShortcuts();
+    bool ConfirmClose();
+    const String &Color() const
+    {
+        return backgroundColor;
+    }
+    const String &Theme() const
+    {
+        return theme;
+    }
+    bool IgnoreKeyboard() const
+    {
+        return ignoreKeyboard;
+    }
 
   public:
     void ExecuteScript(String script);

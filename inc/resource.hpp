@@ -4,6 +4,7 @@
 #include "platform.hpp"
 #include <span>
 #include <unordered_map>
+#include <wil/com.h>
 #if OS(WINDOWS)
 #include <gdiplus.h>
 using namespace Gdiplus;
@@ -38,7 +39,7 @@ class Resource
 
     std::vector<uint8_t> GetAssetData(const String &uri);
 
-    Gdiplus::Image *GetImage(const String &uri);
+    Gdiplus::Image *GetImage(const String &uri, wil::com_ptr<IStream> &stream);
 
     Json &GetConfig();
 

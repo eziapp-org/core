@@ -1,37 +1,36 @@
 #include "utils.hpp"
+#include <shellapi.h>
+#include <wil/resource.h>
 
 namespace ezi
 {
 namespace Utils
 {
-UISettings uiSettings;
 
 bool IsDarkMode()
 {
-    auto color = uiSettings.GetColorValue(UIColorType::Background);
+    auto color = UISettings().GetColorValue(UIColorType::Background);
     bool isDark = (color.R + color.G + color.B) / 3 < 128;
     return isDark;
 }
 
 COLORREF GetAccentColor()
 {
-    auto accent = uiSettings.GetColorValue(UIColorType::Accent);
+    auto accent = UISettings().GetColorValue(UIColorType::Accent);
     return RGB(accent.R, accent.G, accent.B);
 }
 
 std::string GetArg(std::string key)
 {
 #if COMPILER(MSVC)
-    int argc = __argc;
-    char **argv = __argv;
-    for (int i = 0; i < argc; i++)
-    {
-        std::string arg = argv[i];
-        if (arg == key && i + 1 < argc)
-        {
-            return argv[i + 1];
-        }
-    }
+    int argc = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv)
+        return "";
+    auto freeArgs = wil::scope_exit([&] { LocalFree(argv); });
+    for (int i = 1; i + 1 < argc; ++i)
+        if (utf16ToUtf8(argv[i]) == key)
+            return utf16ToUtf8(argv[i + 1]);
 #endif
     return "";
 }
